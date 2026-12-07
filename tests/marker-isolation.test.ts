@@ -200,3 +200,41 @@ describe("completion marker isolation across sessions", () => {
     expect(status?.status).toBe("pending");
   });
 });
+
+describe("pending output preview", () => {
+  afterEach(() => {
+    vi.resetModules();
+    execMock.mockReset();
+  });
+
+  it("shows only output after the command's own START marker, not the previous command's", async () => {
+    let paneContent = "";
+    execMock.mockImplementation(async (command: string) =>
+      command.includes("capture-pane") ? { stdout: paneContent, stderr: "" } : { stdout: "", stderr: "" }
+    );
+    const tmux = await import("../src/tmux.js");
+    tmux.setSessionNonce("p1");
+    tmux.setShellConfig({ type: "bash", paneId: "%30" });
+
+    const commandId = await tmux.executeCommand("%30", "sleep 40; echo DONE_40");
+
+    // Reused pane: previous command's finished block, then the echoed wrapper line, START marker not yet printed.
+    paneContent = [
+      "TMUX_MCP_START_p1_0",
+      "line 59",
+      "FINISHED_OK",
+      "TMUX_MCP_DONE_0_p1_0",
+      'echo "TMUX_MCP_START_p1_1"; sleep 40; echo DONE_40; echo "TMUX_MCP_DONE_$?_p1_1"',
+    ].join("\n");
+    const early = await tmux.checkCommandStatus(commandId);
+    expect(early?.status).toBe("pending");
+    expect(early?.result).toBe("(no output yet)");
+
+    // START marker printed, command has produced one line.
+    paneContent += "\nTMUX_MCP_START_p1_1\nprogress 1";
+    const running = await tmux.checkCommandStatus(commandId);
+    expect(running?.status).toBe("pending");
+    expect(running?.result).toBe("progress 1");
+    expect(running?.result).not.toContain("FINISHED_OK");
+  });
+});

@@ -5,6 +5,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import * as tmux from "./tmux.js";
+import { makeToolsStrict } from "./strict.js";
 import pkg from "../package.json" with { type: "json" };
 
 // Create MCP server
@@ -23,6 +24,9 @@ const server = new McpServer({
     logging: {}
   }
 });
+
+const DEFAULT_WAIT_TIMEOUT_MS = 10000;
+const DEFAULT_WAIT_INTERVAL_MS = 150;
 
 const shellTypeSchema = z.enum(tmux.supportedShellTypes);
 
@@ -554,7 +558,11 @@ server.tool(
   },
   async ({ commandId, timeoutMs, intervalMs, lines, start, end }) => {
     try {
-      const status = await tmux.waitForCompletion(commandId, timeoutMs ?? 10000, intervalMs ?? 150);
+      const effectiveTimeoutMs = timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
+      const effectiveIntervalMs = intervalMs ?? DEFAULT_WAIT_INTERVAL_MS;
+      const waitStarted = Date.now();
+      const status = await tmux.waitForCompletion(commandId, effectiveTimeoutMs, effectiveIntervalMs);
+      const waitedMs = Date.now() - waitStarted;
       if (!status) {
         return { content: [{ type: 'text', text: `Command not found: ${commandId}` }], isError: true };
       }
@@ -577,6 +585,10 @@ server.tool(
         `Exit code: ${status.exitCode ?? 'n/a'}`,
         `Command: ${status.command}`
       ];
+      if (status.status === 'pending') {
+        const requested = timeoutMs === undefined ? 'none, default used' : `requested: ${timeoutMs}`;
+        meta.push(`Timed out after ${waitedMs} ms (timeoutMs ${effectiveTimeoutMs}; ${requested}); polled every ${effectiveIntervalMs} ms. The command is still running: call wait-command-completion again, with timeoutMs in milliseconds.`);
+      }
       if (status.truncated) {
         const endIdxDisplay = calculateEndIndexDisplay(
           status.lineEndIndex,
@@ -820,6 +832,9 @@ async function main() {
     tmux.setShellConfig({
       type: values['shell-type'] as string
     });
+
+    // Reject unknown tool parameters instead of silently dropping them
+    makeToolsStrict(server);
 
     // Start the MCP server
     const transport = new StdioServerTransport();

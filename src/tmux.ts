@@ -776,9 +776,8 @@ export async function checkCommandStatus(commandId: string, options?: OutputSlic
     if (dispatchFailure) {
       return finalizeDispatchFailure(command, dispatchFailure.errorLines, options);
     }
-    // Not completed yet; show tail snapshot
-    const tail = linesArr.slice(-10).join('\n').trim();
-    command.result = tail ? tail : '(no recent output)';
+    // Not completed yet; show this command's own output so far
+    command.result = pendingOutputSnapshot(linesArr, sequenceNumber, nonceInfixPattern);
   debug('checkCommandStatus: block not yet complete', { sequenceNumber, tailPreview: command.result });
     return command;
   }
@@ -789,8 +788,7 @@ export async function checkCommandStatus(commandId: string, options?: OutputSlic
     if (dispatchFailure) {
       return finalizeDispatchFailure(command, dispatchFailure.errorLines, options);
     }
-    const tail = linesArr.slice(-10).join('\n').trim();
-    command.result = tail ? tail : '(no recent output)';
+    command.result = pendingOutputSnapshot(linesArr, sequenceNumber, nonceInfixPattern);
     debug('checkCommandStatus: end marker missing, still pending', { sequenceNumber, tailPreview: command.result });
     return command;
   }
@@ -801,8 +799,7 @@ export async function checkCommandStatus(commandId: string, options?: OutputSlic
   // (When the start marker is genuinely scrolled out, startLine is undefined
   // and we fall through to normal completion handling.)
   if (block.startLine !== undefined && block.endLine < block.startLine) {
-    const tail = linesArr.slice(-10).join('\n').trim();
-    command.result = tail ? tail : '(no recent output)';
+    command.result = pendingOutputSnapshot(linesArr, sequenceNumber, nonceInfixPattern);
     debug('checkCommandStatus: stale end marker precedes fresh start, still pending', { sequenceNumber, startLine: block.startLine, endLine: block.endLine });
     return command;
   }
@@ -912,6 +909,24 @@ function findStartMarkerLineIndex(
     }
   }
   return -1;
+}
+
+const PENDING_SNAPSHOT_LINES = 10;
+
+/**
+ * Preview shown while a command is still pending: the last lines printed after
+ * this command's own START marker. Anything above the marker belongs to earlier
+ * commands in a reused pane (or is the echoed wrapper line) and is left out.
+ */
+function pendingOutputSnapshot(
+  linesArr: string[],
+  sequenceNumber: number,
+  nonceInfixPattern: string
+): string {
+  const startIdx = findStartMarkerLineIndex(linesArr, sequenceNumber, nonceInfixPattern);
+  if (startIdx < 0) return '(no output yet)';
+  const own = linesArr.slice(startIdx + 1).join('\n').trim().split('\n').slice(-PENDING_SNAPSHOT_LINES).join('\n');
+  return own ? own : '(no output yet)';
 }
 
 /** Detect shell-side rejections before ::tmux_mcp::run emits completion markers. */

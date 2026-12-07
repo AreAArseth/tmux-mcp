@@ -80,5 +80,5 @@ The CLI flag only sets the server-wide default. You can still override individua
 - `set-shell-type` - Configure the shell for command execution (bash, zsh, fish, tclsh)
 - `execute-command` - Execute a command in a tmux pane
 - `get-command-result` - Get the result of an executed command
-- `wait-command-completion` - Poll until a command completes or timeout expires
+- `wait-command-completion` - Poll until a command completes or `timeoutMs` (milliseconds, default 10000) expires. A pending answer states the timeout used and shows only the command's own output so far. Unknown parameters (for example `timeout`) are rejected with a hint; every tool validates its parameters strictly.
 - `grep-command-output` - Search completed command output using regex
