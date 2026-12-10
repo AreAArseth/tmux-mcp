@@ -121,7 +121,11 @@ describe("command log records", () => {
 
     expect(log.sanitizeSessionName("../../etc/pass wd:1")).toBe("__.._etc_pass_wd_1");
     const files = fs.readdirSync(dir);
-    expect(files).toEqual([log.sanitizeSessionName("../../etc/pass wd:1") + ".log"]);
+    expect(files).toEqual([path.basename(log.logFilePath(dir, "../../etc/pass wd:1"))]);
+    expect(files[0]).toMatch(/^__\.\._etc_pass_wd_1-[0-9a-f]{8}\.log$/);
+    // sessions that sanitize to the same name still get distinct files; clean names stay as they are
+    expect(log.logFilePath(dir, "a/b")).not.toBe(log.logFilePath(dir, "a_b"));
+    expect(path.basename(log.logFilePath(dir, "a_b"))).toBe("a_b.log");
     expect(log.sanitizeSessionName("")).toBe("unnamed");
     expect(log.sanitizeSessionName("..")).toBe("_");
     // the record keeps the real session name

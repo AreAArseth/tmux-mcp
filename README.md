@@ -62,15 +62,15 @@ tail -f <log dir>/<session>.log
 ```
 
 - Location: `TMUX_MCP_LOG_DIR` if set, otherwise `<os temp dir>/tmux-mcp-<username>/command-logs` (the OS temp dir honours `$TMPDIR`). Point it at a durable location if you want logs to survive temp cleanup. Set it to an empty string or `off` to disable logging. The directory is created with mode `0700` and files with mode `0600`; the resolved directory is printed to stderr at startup.
-- One file per tmux session, named `<session>.log` (characters other than letters, digits, `.`, `_` and `-` become `_`). At about 1 MiB the file is rotated to `<session>.log.1` (then `.2`, `.3`; the oldest is dropped).
-- Format: JSON Lines. A `start` record is written when the command is sent and a `finish` record when completion is detected. A command with a `start` record and no `finish` record (same `id`) is still running. Commands sent with `rawMode` have no completion tracking and only get a `start` record with `"raw":true`; keystroke-only (`noEnter`) calls are not logged.
+- One file per tmux session, named `<session>.log` (characters other than letters, digits, `.`, `_` and `-` become `_`, and a short hash of the original name is appended in that case so different sessions never share a file). At about 1 MiB the file is rotated to `<session>.log.1` (then `.2`, `.3`; the oldest is dropped).
+- Format: JSON Lines. A `start` record is written when the command is sent and a `finish` record when completion is detected. The `finish` record is written when the server observes completion, which happens when the command's status is checked (`get-command-result` or the command-result resource), so `end` and `durationMs` are detection time. A command with a `start` record and no `finish` record (same `id`) is either still running or has not been checked since it ended. Commands sent with `rawMode` have no completion tracking and only get a `start` record with `"raw":true`; keystroke-only (`noEnter`) calls are not logged.
 - Fields: `event` (`start` or `finish`), `id` (command id), `session`, `pane`, `start` and `end` (ISO 8601, `end` only on finish), `durationMs`, `status` (`completed` or `error`), `exit` (exit status, when known), `cmd` (command text, clipped to 2000 chars) and `tail` (last 5 non-empty output lines, each clipped to 500 chars; finish only).
 
 ```json
 {"event":"finish","id":"5f0c...","session":"worker-1","pane":"%3","start":"2026-12-10T09:00:00.000Z","cmd":"make test","end":"2026-12-10T09:20:12.345Z","durationMs":1212345,"status":"completed","exit":0,"tail":["...","PASS"]}
 ```
 
-Logging is best-effort: write errors are reported once on stderr and never affect the command.
+Logging is best-effort: write errors are reported once on stderr and never affect the command, and file rotation is not coordinated between several server processes writing to the same directory.
 
 ## Available Resources
 

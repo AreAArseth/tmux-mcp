@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -42,8 +43,16 @@ export function sanitizeSessionName(name: string): string {
   return cleaned === '' ? 'unnamed' : cleaned;
 }
 
+/**
+ * Log file for a session. Names that sanitizing changed get a short hash of the
+ * original name, so 'a/b' and 'a_b' do not share (and interleave in) one file.
+ */
 export function logFilePath(dir: string, sessionName: string): string {
-  return path.join(dir, `${sanitizeSessionName(sessionName)}.log`);
+  const safe = sanitizeSessionName(sessionName);
+  const suffix = safe === sessionName
+    ? ''
+    : `-${crypto.createHash('sha1').update(sessionName).digest('hex').slice(0, 8)}`;
+  return path.join(dir, `${safe}${suffix}.log`);
 }
 
 function clip(text: string, max: number): string {
@@ -65,7 +74,7 @@ let reportedError = false;
 function reportError(error: unknown): void {
   if (reportedError) return; // one stderr line per process is enough
   reportedError = true;
-  console.error(`[tmux-mcp] command log disabled after write error: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`[tmux-mcp] command log write failed (further errors are not reported): ${error instanceof Error ? error.message : String(error)}`);
 }
 
 /** Test hook: allow the one-shot stderr report to fire again. */

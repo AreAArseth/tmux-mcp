@@ -710,16 +710,10 @@ export async function executeCommand(paneId: string, command: string, rawMode?: 
   return commandId;
 }
 
-const paneSessionNames = new Map<string, string>();
-
-/** Session name for a pane, cached per pane id (pane ids are unique per tmux server). */
+/** Current session name of a pane (not cached: sessions can be renamed and pane ids reused). */
 async function resolveSessionName(paneId: string): Promise<string> {
-  const cached = paneSessionNames.get(paneId);
-  if (cached) return cached;
   const name = await executeTmux(`display-message -p -t '${escapeForSingleQuotes(paneId)}' '#{session_name}'`);
-  if (!name) return 'unknown';
-  paneSessionNames.set(paneId, name);
-  return name;
+  return name || 'unknown';
 }
 
 export async function checkCommandStatus(commandId: string, options?: OutputSliceOptions): Promise<CommandExecution | null> {
