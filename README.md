@@ -53,6 +53,25 @@ You can optionally specify the default shell the server should assume when wrapp
 
 The CLI flag only sets the server-wide default. You can still override individual panes (or change the default at runtime) with the `set-shell-type` tool described below. The MCP server needs to know the shell when executing commands so it can wrap and read exit statuses correctly.
 
+### Command log
+
+Commands run through `execute-command` are recorded in a small per-tmux-session log, so you can see what a session is doing (and whether a long command is still running) without guessing from `ps` or `capture-pane`:
+
+```
+tail -f <log dir>/<session>.log
+```
+
+- Location: `TMUX_MCP_LOG_DIR` if set, otherwise `<os temp dir>/tmux-mcp-<username>/command-logs` (the OS temp dir honours `$TMPDIR`). Point it at a durable location if you want logs to survive temp cleanup. Set it to an empty string or `off` to disable logging. The directory is created with mode `0700` and files with mode `0600`; the resolved directory is printed to stderr at startup.
+- One file per tmux session, named `<session>.log` (characters other than letters, digits, `.`, `_` and `-` become `_`). At about 1 MiB the file is rotated to `<session>.log.1` (then `.2`, `.3`; the oldest is dropped).
+- Format: JSON Lines. A `start` record is written when the command is sent and a `finish` record when completion is detected. A command with a `start` record and no `finish` record (same `id`) is still running. Commands sent with `rawMode` have no completion tracking and only get a `start` record with `"raw":true`; keystroke-only (`noEnter`) calls are not logged.
+- Fields: `event` (`start` or `finish`), `id` (command id), `session`, `pane`, `start` and `end` (ISO 8601, `end` only on finish), `durationMs`, `status` (`completed` or `error`), `exit` (exit status, when known), `cmd` (command text, clipped to 2000 chars) and `tail` (last 5 non-empty output lines, each clipped to 500 chars; finish only).
+
+```json
+{"event":"finish","id":"5f0c...","session":"worker-1","pane":"%3","start":"2026-12-10T09:00:00.000Z","cmd":"make test","end":"2026-12-10T09:20:12.345Z","durationMs":1212345,"status":"completed","exit":0,"tail":["...","PASS"]}
+```
+
+Logging is best-effort: write errors are reported once on stderr and never affect the command.
+
 ## Available Resources
 
 - `tmux://sessions` - List all tmux sessions
