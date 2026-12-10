@@ -1,6 +1,7 @@
 import { exec as execCallback } from "child_process";
 import { promisify } from "util";
 import { v4 as uuidv4 } from 'uuid';
+import { beginCommandLog, type CommandLogHandle } from "./commandlog.js";
 
 const exec = promisify(execCallback);
 
@@ -106,6 +107,7 @@ interface CommandExecution {
   sequenceNumber?: number; // ordering among wrapped commands for pairing markers
   wrappedCommand?: string; // exact command sent to tmux (for dispatch-failure detection)
   paneScrollbackLinesAtSend?: number; // scrollback line count captured immediately before send
+  commandLog?: CommandLogHandle | null; // per-session command log (best-effort), see commandlog.ts
 }
 
 export const supportedShellTypes = ['bash', 'zsh', 'fish', 'tclsh'] as const;
@@ -695,7 +697,23 @@ export async function executeCommand(paneId: string, command: string, rawMode?: 
     await executeTmux(`send-keys -t '${paneId}' '${fullCommand.replace(/'/g, "'\\''")}' Enter`);
   }
 
+  if (!noEnter) {
+    const entry = activeCommands.get(commandId);
+    if (entry) {
+      entry.commandLog = beginCommandLog(
+        { id: commandId, paneId, command, startTime: entry.startTime, raw: !!rawMode },
+        resolveSessionName
+      );
+    }
+  }
+
   return commandId;
+}
+
+/** Current session name of a pane (not cached: sessions can be renamed and pane ids reused). */
+async function resolveSessionName(paneId: string): Promise<string> {
+  const name = await executeTmux(`display-message -p -t '${escapeForSingleQuotes(paneId)}' '#{session_name}'`);
+  return name || 'unknown';
 }
 
 export async function checkCommandStatus(commandId: string, options?: OutputSliceOptions): Promise<CommandExecution | null> {
@@ -822,6 +840,7 @@ export async function checkCommandStatus(commandId: string, options?: OutputSlic
   debug('checkCommandStatus: output lines after echo removal', { total: outputLines.length });
 
   command.outputLines = outputLines.map(l => l);
+  command.commandLog?.finish({ status: command.status, exitCode: command.exitCode, outputLines: command.outputLines });
   applyOutputSlicing(command, options);
   debug('checkCommandStatus: final slicing applied', { returned: command.returnedLines, total: command.totalLines, truncated: command.truncated, sliceStart: command.lineStartIndex, sliceEndExclusive: command.lineEndIndex });
   activeCommands.set(commandId, command);
@@ -987,6 +1006,7 @@ function finalizeDispatchFailure(
   command.status = 'error';
   command.exitCode = 1;
   command.outputLines = errorLines;
+  command.commandLog?.finish({ status: command.status, exitCode: command.exitCode, outputLines: errorLines });
   applyOutputSlicing(command, options);
   activeCommands.set(command.id, command);
   debug('checkCommandStatus: dispatch failure detected', { commandId: command.id, errorLines });

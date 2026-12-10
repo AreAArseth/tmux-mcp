@@ -6,6 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import * as tmux from "./tmux.js";
 import { makeToolsStrict } from "./strict.js";
+import { resolveLogDir } from "./commandlog.js";
 import pkg from "../package.json" with { type: "json" };
 
 // Create MCP server
@@ -832,6 +833,11 @@ async function main() {
     tmux.setShellConfig({
       type: values['shell-type'] as string
     });
+
+    const commandLogDir = resolveLogDir();
+    console.error(commandLogDir
+      ? `[tmux-mcp] command log: ${commandLogDir}/<session>.log`
+      : '[tmux-mcp] command log: disabled');
 
     // Reject unknown tool parameters instead of silently dropping them
     makeToolsStrict(server);
