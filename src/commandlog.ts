@@ -20,13 +20,26 @@ export const ROTATED_FILES = 3;
 
 export type CommandLogRecord = Record<string, unknown>;
 
-/** Resolve the log directory from env, or null when logging is disabled. */
-export function resolveLogDir(env: NodeJS.ProcessEnv = process.env): string | null {
+export interface LogTarget {
+  /** Directory that holds the per-session log files. */
+  dir: string;
+  /**
+   * Set only for the default location: the per-user directory under the shared
+   * temp dir that must be private to the current user (see prepareDir).
+   */
+  privateParent?: string;
+}
+
+/** Resolve where to log from env, or null when logging is disabled. */
+export function resolveLogTarget(
+  env: NodeJS.ProcessEnv = process.env,
+  tmpDir: string = os.tmpdir()
+): LogTarget | null {
   const configured = env.TMUX_MCP_LOG_DIR;
   if (configured !== undefined) {
     const trimmed = configured.trim();
     if (trimmed === '' || trimmed.toLowerCase() === 'off') return null;
-    return trimmed;
+    return { dir: trimmed };
   }
   let user = env.USER;
   try {
@@ -34,7 +47,13 @@ export function resolveLogDir(env: NodeJS.ProcessEnv = process.env): string | nu
   } catch {
     // userInfo() can throw when the uid has no passwd entry; fall back to $USER
   }
-  return path.join(os.tmpdir(), `tmux-mcp-${sanitizeSessionName(user || 'unknown')}`, 'command-logs');
+  const privateParent = path.join(tmpDir, `tmux-mcp-${sanitizeSessionName(user || 'unknown')}`);
+  return { dir: path.join(privateParent, 'command-logs'), privateParent };
+}
+
+/** Resolve the log directory from env, or null when logging is disabled. */
+export function resolveLogDir(env: NodeJS.ProcessEnv = process.env): string | null {
+  return resolveLogTarget(env)?.dir ?? null;
 }
 
 /** Turn a tmux session name into a safe file name component. */
@@ -80,51 +99,104 @@ function reportError(error: unknown): void {
 /** Test hook: allow the one-shot stderr report to fire again. */
 export function resetCommandLogErrorState(): void {
   reportedError = false;
-  ensuredDirs.clear();
+  preparedDirs.clear();
 }
 
-const ensuredDirs = new Set<string>();
+const fsp = fs.promises;
+const currentUid = (): number | null => (typeof process.getuid === 'function' ? process.getuid() : null);
 
-function rotate(file: string): void {
+/** Directories that passed preparation; the promise is shared by concurrent writers. */
+const preparedDirs = new Map<string, Promise<void>>();
+
+/** Pending write chain per file, so appends and rotations to one file never interleave. */
+const fileQueues = new Map<string, Promise<void>>();
+
+async function assertOwnedDirectory(dir: string, what: string, requirePrivate: boolean): Promise<void> {
+  const st = await fsp.lstat(dir); // lstat: a symlink is not a directory here
+  const uid = currentUid();
+  if (!st.isDirectory() || (uid !== null && st.uid !== uid)) {
+    throw new Error(`${what} ${dir} is not a directory owned by the current user`);
+  }
+  if (requirePrivate && uid !== null && (st.mode & 0o077) !== 0) {
+    throw new Error(`${what} ${dir} is accessible to other users (mode ${(st.mode & 0o777).toString(8)}); expected 700`);
+  }
+}
+
+async function prepareDir(dir: string, privateParent: string | undefined): Promise<void> {
+  if (privateParent) {
+    // The default lives under a shared temp dir with a predictable name, so the
+    // per-user parent must be ours and private or someone else could swap the leaf.
+    await fsp.mkdir(privateParent, { recursive: true, mode: 0o700 });
+    await assertOwnedDirectory(privateParent, 'log parent directory', true);
+  }
+  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  await assertOwnedDirectory(dir, 'log directory', false);
+}
+
+async function rotate(file: string): Promise<void> {
   for (let i = ROTATED_FILES; i >= 1; i--) {
     const from = i === 1 ? file : `${file}.${i - 1}`;
     try {
-      fs.renameSync(from, `${file}.${i}`); // overwrites the oldest
+      await fsp.rename(from, `${file}.${i}`); // overwrites the oldest
     } catch (error: any) {
       if (error?.code !== 'ENOENT') throw error;
     }
   }
 }
 
-/** Append one record to the session's log file, rotating by size. Never throws. */
-export function appendRecord(dir: string, sessionName: string, record: CommandLogRecord): void {
-  try {
-    if (!ensuredDirs.has(dir)) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      // The default lives under a shared temp dir with a predictable name:
-      // refuse a symlink or a directory owned by someone else.
-      const st = fs.lstatSync(dir);
-      if (!st.isDirectory() || (typeof process.getuid === 'function' && st.uid !== process.getuid())) {
-        throw new Error(`log directory ${dir} is not a directory owned by the current user`);
-      }
-      ensuredDirs.add(dir);
-    }
-    const file = logFilePath(dir, sessionName);
-    const line = `${JSON.stringify(record)}\n`;
-    let size = 0;
-    try {
-      size = fs.statSync(file).size;
-    } catch (error: any) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    if (size > 0 && size + Buffer.byteLength(line) > MAX_LOG_BYTES) {
-      rotate(file);
-    }
-    fs.appendFileSync(file, line, { mode: 0o600 });
-  } catch (error) {
-    ensuredDirs.delete(dir); // retry directory creation next time
-    reportError(error);
+async function writeLine(dir: string, privateParent: string | undefined, file: string, line: string): Promise<void> {
+  let ready = preparedDirs.get(dir);
+  if (!ready) {
+    ready = prepareDir(dir, privateParent);
+    preparedDirs.set(dir, ready);
   }
+  try {
+    await ready;
+  } catch (error) {
+    if (preparedDirs.get(dir) === ready) preparedDirs.delete(dir); // retry next time
+    throw error;
+  }
+  let size = 0;
+  try {
+    size = (await fsp.stat(file)).size;
+  } catch (error: any) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (size > 0 && size + Buffer.byteLength(line) > MAX_LOG_BYTES) {
+    await rotate(file);
+  }
+  await fsp.appendFile(file, line, { mode: 0o600 });
+}
+
+/**
+ * Append one record to the session's log file, rotating by size. Never throws
+ * and never blocks the event loop: the write runs asynchronously on a per-file
+ * queue, in the order appendRecord was called. The returned promise always
+ * resolves, once the record is written or the failure has been reported.
+ * `privateParent` is set for the default location (see LogTarget).
+ */
+export function appendRecord(
+  dir: string,
+  sessionName: string,
+  record: CommandLogRecord,
+  privateParent?: string
+): Promise<void> {
+  let file: string;
+  let line: string;
+  try {
+    file = logFilePath(dir, sessionName);
+    line = `${JSON.stringify(record)}\n`;
+  } catch (error) {
+    reportError(error);
+    return Promise.resolve();
+  }
+  const previous = fileQueues.get(file) ?? Promise.resolve();
+  const next: Promise<void> = previous.then(() => writeLine(dir, privateParent, file, line)).catch(reportError);
+  fileQueues.set(file, next);
+  void next.then(() => {
+    if (fileQueues.get(file) === next) fileQueues.delete(file);
+  });
+  return next;
 }
 
 export interface CommandLogInput {
@@ -164,8 +236,8 @@ export function beginCommandLog(
   input: CommandLogInput,
   resolveSession: (paneId: string) => Promise<string>
 ): CommandLogHandle | null {
-  const dir = resolveLogDir();
-  if (!dir) return null;
+  const target = resolveLogTarget();
+  if (!target) return null;
 
   let chain: Promise<string> = Promise.resolve(input.paneId)
     .then(resolveSession)
@@ -173,8 +245,8 @@ export function beginCommandLog(
 
   const enqueue = (build: (session: string) => CommandLogRecord): void => {
     const previous = chain;
-    const next = previous.then(session => {
-      appendRecord(dir, session, build(session));
+    const next = previous.then(async session => {
+      await appendRecord(target.dir, session, build(session), target.privateParent);
       return session;
     });
     chain = next.catch(() => 'unknown');
